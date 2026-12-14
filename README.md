@@ -201,6 +201,26 @@ code · chunks 4215 · unchanged 4214 · lines refreshed 0 · embedded 1 · dele
 | `deleted` | functions that no longer exist (renames count as delete + new) |
 | `LLM calls` | summaries actually generated (cache misses) |
 
+**Every repo at once.** With many repos, index all the `[[repos]]`
+entries in `sumgrep.toml`, one after another:
+
+```bash
+uv run sumgrep index --all
+uv run sumgrep index --all --only docs    # docs alone; repos with docs off are skipped
+```
+
+Each repo prints its own report under a `=== [2/5] /path` line. A repo
+that fails (a wrong `path`, a folder that is not a git repo) is reported
+and skipped; the others still run. The last lines sum it up, and the
+command exits with 1 if any repo failed:
+
+```
+all repos done in 12m 05s · 4 of 5 up to date
+  ! /Users/me/old-repo: no such folder
+```
+
+`--recreate --all` drops the collection once, then rebuilds every repo.
+
 Re-indexing is manual by design. There is no git hook; a local
 summarizer is too heavy to run on every commit.
 

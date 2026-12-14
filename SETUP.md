@@ -347,6 +347,12 @@ functions whose body changed; comment edits and moves are free.
 cd ~/sumgrep && uv run sumgrep index --repo $REPO
 ```
 
+Or every repo listed in `sumgrep.toml` (`[[repos]]`), one after another:
+
+```bash
+cd ~/sumgrep && uv run sumgrep index --all
+```
+
 Nothing re-indexes automatically. Between runs the index is stale, which
 is safe: results can point at drifted line numbers, but Claude reads the
 real file, and `index_status` tells it how far behind the index is.

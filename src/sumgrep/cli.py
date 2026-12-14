@@ -3,7 +3,7 @@
 
 Phase 1: sumgrep chunk     --repo PATH [--exclude PAT]... [--stats] [--sample N]
 Phase 2: sumgrep summarize --repo PATH [--exclude PAT]... [--sample N | --dry-run]
-Phase 3: sumgrep index     --repo PATH [--recreate] [--only code|docs];  sumgrep meta --repo PATH
+Phase 3: sumgrep index     --repo PATH | --all [--recreate] [--only code|docs];  sumgrep meta --repo PATH
 Phase 4: sumgrep search    --repo PATH QUERY [--mode hybrid|code|summary] [--hyde] [--docs]
          sumgrep eval      --repo PATH [--queries eval/queries.yaml] [--hyde]
 """
@@ -305,7 +305,11 @@ def summaries(
 
 @app.command()
 def index(
-    repo: Path = _REPO,
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False,
+                                     help="Path to a git repo."),
+    all_repos: bool = typer.Option(False, "--all",
+                                   help="Index every \\[\\[repos]] entry in sumgrep.toml, "
+                                        "one after another, instead of --repo."),
     exclude: list[str] = _EXCLUDE,
     config: Path | None = _CONFIG,
     recreate: bool = typer.Option(False, "--recreate",
@@ -317,13 +321,18 @@ def index(
                                   "LLM calls."),
 ) -> None:
     """Bring the Qdrant index up to date with the repo (incremental): its
-    functions, and its Markdown docs if the repo has `docs = true`."""
+    functions, and its Markdown docs if the repo has `docs = true`.
+    `--all` does this for every \\[\\[repos]] entry."""
+    import subprocess
     from qdrant_client import QdrantClient
-    from .config import load_config, repo_cfg_for
+    from .config import load_config
     from .embedder import Embedder
-    from .indexer import index_docs, index_repo
-    from .summarizer import SummaryCache, default_concurrency, make_summarizer
+    from .indexer import ensure_collection
+    from .summarizer import make_summarizer
 
+    if (repo is None) != all_repos:
+        typer.echo("error: give --repo PATH or --all (one of them)", err=True)
+        raise typer.Exit(1)
     if only not in (None, "code", "docs"):
         typer.echo(f"error: --only must be code or docs, got {only!r}", err=True)
         raise typer.Exit(1)
@@ -337,6 +346,69 @@ def index(
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1)
 
+    if all_repos:
+        if not cfg.repos:
+            typer.echo(f"error: no [[repos]] entries in {cfg.source}", err=True)
+            raise typer.Exit(1)
+        targets = [Path(r.path).expanduser() for r in cfg.repos]
+    else:
+        targets = [repo]
+
+    t0 = time.time()
+    # 60 s, not the client's 5: on a busy machine a write can take longer,
+    # and a timeout would stop the whole run
+    client = QdrantClient(url=cfg.qdrant_url, timeout=60)
+    embedder = Embedder(cfg.embed_model)
+    if recreate:
+        # once, up front: the collection holds every repo, so dropping it
+        # again for each repo would delete the ones indexed before it
+        try:
+            ensure_collection(client, cfg.collection, embedder.probe_dims(),
+                              embedder.model, recreate=True)
+        except RuntimeError as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(1)
+
+    failed: list[str] = []
+    for n, path in enumerate(targets, 1):
+        if all_repos:
+            typer.echo(f"\n=== [{n}/{len(targets)}] {path}")
+        if not path.is_dir():
+            failed.append(f"{path}: no such folder")
+            typer.echo(f"error: {failed[-1]} (fix its [[repos]] path in "
+                       f"{cfg.source}) — skipped", err=True)
+            continue
+        try:
+            _index_one(cfg, path, exclude, client, embedder, summarizer, only,
+                       skip_docs_off=all_repos)
+        except (RuntimeError, subprocess.CalledProcessError) as e:
+            msg = ("git failed: is it a git repo with a commit?"
+                   if isinstance(e, subprocess.CalledProcessError) else str(e))
+            failed.append(f"{path}: {msg}")
+            typer.echo(f"error: {msg}", err=True)
+            if not all_repos:
+                raise typer.Exit(1)
+        except KeyboardInterrupt:
+            _stopped()
+
+    if all_repos:
+        typer.echo(f"\nall repos done in {_elapsed(t0)} · "
+                   f"{len(targets) - len(failed)} of {len(targets)} up to date")
+        for f in failed:
+            typer.echo(f"  ! {f}")
+        if failed:
+            raise typer.Exit(1)
+
+
+def _index_one(cfg, repo: Path, exclude: list[str], client, embedder, summarizer,
+               only: str | None, skip_docs_off: bool) -> None:
+    """One repo of `index`. Raises RuntimeError (or CalledProcessError from git)
+    when it stops. skip_docs_off: with `--only docs`, a repo whose docs are off
+    is skipped instead of being an error (`--all`)."""
+    from .config import repo_cfg_for
+    from .indexer import index_docs, index_repo
+    from .summarizer import SummaryCache, default_concurrency
+
     rc = repo_cfg_for(cfg, repo)
     ex = _excludes(cfg, repo, exclude)
     with_docs = bool(rc and rc.docs)
@@ -344,31 +416,23 @@ def index(
                + str(repo.resolve())} · excludes: {list(ex) or 'none'}"
                f" · docs: {'on' if with_docs else 'off'}")
     if only == "docs" and not with_docs:
-        typer.echo("error: docs are off for this repo. Add `docs = true` to its "
-                   f"[[repos]] entry in {cfg.source}", err=True)
-        raise typer.Exit(1)
+        if skip_docs_off:
+            typer.echo("docs are off for this repo — skipped")
+            return
+        raise RuntimeError("docs are off for this repo. Add `docs = true` to its "
+                           f"[[repos]] entry in {cfg.source}")
 
     t0 = time.time()
-    # 60 s, not the client's 5: on a busy machine a write can take longer,
-    # and a timeout would stop the whole run
-    client = QdrantClient(url=cfg.qdrant_url, timeout=60)
-    embedder = Embedder(cfg.embed_model)
     st = ds = None
-    try:
-        if only != "docs":
-            st = index_repo(
-                repo, ex, client, cfg.collection, embedder, summarizer,
-                SummaryCache(cfg.cache_dir / "summaries.sqlite"),
-                default_concurrency(cfg.summarize),
-                log=lambda s: typer.echo(s), recreate=recreate)
-        if only != "code":
-            ds = index_docs(repo, ex, client, cfg.collection, embedder,
-                            log=lambda s: typer.echo(s), enabled=with_docs)
-    except RuntimeError as e:
-        typer.echo(f"error: {e}", err=True)
-        raise typer.Exit(1)
-    except KeyboardInterrupt:
-        _stopped()
+    if only != "docs":
+        st = index_repo(
+            repo, ex, client, cfg.collection, embedder, summarizer,
+            SummaryCache(cfg.cache_dir / "summaries.sqlite"),
+            default_concurrency(cfg.summarize),
+            log=lambda s: typer.echo(s))
+    if only != "code":
+        ds = index_docs(repo, ex, client, cfg.collection, embedder,
+                        log=lambda s: typer.echo(s), enabled=with_docs)
 
     typer.echo(f"\ndone in {time.time() - t0:.0f}s")
     if st is not None:
