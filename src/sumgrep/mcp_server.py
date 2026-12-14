@@ -72,8 +72,10 @@ mcp = MCPServer(
         "Always pass repo= with the repo you are working in: the output of "
         "`git remote get-url origin` in your project (run it once; https or "
         "ssh form both work), or that repo's name from index_status. With "
-        "more than one repo indexed, search_code refuses without it. If your "
-        "project is not one of the indexed repos (index_status lists them), "
+        "more than one repo indexed, search_code refuses without it. A second "
+        "checkout of an indexed repo under another folder name is that repo: "
+        "match by remote, not by folder name. If your project is not one of "
+        "the indexed repos (index_status lists them with their remotes), "
         "don't use sumgrep; use Grep. The index is a snapshot at the commit "
         "index_status shows: line numbers may have drifted and newer code is missing — "
         "trust the file, grep if absent. For 'is there a design note, runbook "
@@ -182,7 +184,16 @@ def _metas(cfg, client, repo: str | None) -> tuple[list[dict], str | None]:
         return metas, None
     picked = _pick(metas, repo)
     if not picked:
-        return [], f"repo {_shown(repo)!r} is not indexed. Indexed: {_indexed(metas)}"
+        from .indexer import normalize_remote
+        # a name or path: maybe a second checkout of an indexed repo under
+        # another folder name — only its remote can tell (logs: agents gave
+        # up on sumgrep after this reply instead of retrying with the remote)
+        hint = ("" if normalize_remote(repo) else
+                " A checkout in a folder with another name is still the same "
+                "repo: pass its remote instead, the output of "
+                "`git remote get-url origin` in that checkout.")
+        return [], (f"repo {_shown(repo)!r} is not indexed. "
+                    f"Indexed: {_indexed(metas)}.{hint}")
     return picked, None
 
 
@@ -410,8 +421,8 @@ def index_status(repo: str | None = None) -> str:
     rc = cfg.rerank
     out += [f"search mode     {cfg.search.mode}",
             f"rerank          {f'{rc.model} ({rc.provider})' if rc.enabled else 'off'}",
-            "reindex         uv run sumgrep index --repo <checkout>   "
-            "(a human runs this in the sumgrep project folder)"]
+            "reindex         uv run sumgrep index --all   (or --repo <checkout>; "
+            "a human runs this in the sumgrep project folder)"]
     return "\n".join(out)
 
 

@@ -717,7 +717,7 @@ ollama list                       # models present
 | `Connection refused` :11434 | Ollama not running | `brew services start ollama` or open the app |
 | `model 'bge-m3' not found` | not pulled on this machine | `ollama pull bge-m3` |
 | `no sumgrep.toml found` | config missing | in `~/sumgrep`: `mkdir -p ~/.sumgrep && cp sumgrep.toml.example ~/.sumgrep/sumgrep.toml` |
-| `repo 'x' is not indexed` | `repo=` names a repo that was never indexed, or a remote other than the one `index` saved | the reply lists the indexed repos and their remotes; or run `index` |
+| `repo 'x' is not indexed` | `repo=` names a repo that was never indexed, or a remote other than the one `index` saved, or the folder of a second checkout (`myrepo-2`) that has another name than the indexed one | the reply lists the indexed repos and their remotes, and when `repo=` was a name or path it tells the agent to pass the checkout's `git remote get-url origin` instead, which matches the indexed repo; or run `index` |
 | `Not searched: N repos are indexed` | the agent left out `repo=` and more than one repo is indexed | nothing to fix: the agent asks again with its repo |
 | `index_status` / `meta` shows `remote  -` | the repo was indexed before sumgrep saved remotes, or it has no `origin` | run `index` on it once more (seconds, no LLM calls); until then it matches by name only |
 | `repo config: NONE` during index | `--repo` path ≠ `[[repos]].path` | fix the path; excludes are ignored otherwise |
