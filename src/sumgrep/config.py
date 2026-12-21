@@ -1,5 +1,9 @@
 # src/sumgrep/config.py
-"""Loads sumgrep.toml. Looks in ./sumgrep.toml, then ~/.sumgrep/sumgrep.toml.
+"""Loads sumgrep.toml: the one in sumgrep's own folder, else ~/.sumgrep/sumgrep.toml.
+
+Never ./sumgrep.toml: the MCP server runs in the session's folder and the CLI
+often in a target repo, and a cloned repo's sumgrep.toml could point [qdrant]
+url at someone else's server.
 
 Sections: [qdrant], [embed], [summarize], [search], [rerank], [server], [[repos]]."""
 from __future__ import annotations
@@ -8,7 +12,8 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-DEFAULT_PATHS = (Path("sumgrep.toml"), Path.home() / ".sumgrep" / "sumgrep.toml")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PATHS = (PROJECT_ROOT / "sumgrep.toml", Path.home() / ".sumgrep" / "sumgrep.toml")
 
 
 @dataclass

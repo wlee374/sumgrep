@@ -34,8 +34,8 @@ _EXCLUDE = typer.Option([], "--exclude",
                         help="Skip paths matching this pattern (repeatable), "
                              "e.g. 'sdk/include/*'.")
 _CONFIG = typer.Option(None, "--config",
-                       help="sumgrep.toml (default: ./sumgrep.toml, then "
-                            "~/.sumgrep/sumgrep.toml).")
+                       help="sumgrep.toml (default: the one in the sumgrep "
+                            "folder, then ~/.sumgrep/sumgrep.toml).")
 
 
 def _excludes(cfg, repo: Path, cli_exclude: list[str]) -> tuple[str, ...]:

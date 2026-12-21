@@ -62,7 +62,7 @@ uv --version
 docker --version        # if missing: https://docs.docker.com/get-docker/
                         # macOS: Docker Desktop must be running before the next step
 docker run -d --name qdrant \
-  -p 6333:6333 -p 6334:6334 \
+  -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
   -v qdrant_storage:/qdrant/storage \
   qdrant/qdrant
 docker update --restart unless-stopped qdrant   # survive reboots
@@ -414,7 +414,7 @@ Notes:
 
 ```
 claude mcp add --scope user sumgrep -- \
-  uv run --project ~/code/sumgrep python -m sumgrep.mcp_server
+  uv run --project ~/code/sumgrep python -P -m sumgrep.mcp_server
 ```
 
 `~/.claude/CLAUDE.md`:

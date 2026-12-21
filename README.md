@@ -46,7 +46,7 @@ Docker Desktop (running), Ollama and uv. No API key, and nothing leaves
 your machine.
 
 ```bash
-docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -v qdrant_storage:/qdrant/storage qdrant/qdrant
+docker run -d --name qdrant -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -v qdrant_storage:/qdrant/storage qdrant/qdrant
 ollama pull bge-m3 && ollama pull qwen3.5:9b           # 1.2 GB + 6.6 GB
 git clone https://github.com/wlee374/sumgrep.git ~/sumgrep && cd ~/sumgrep
 mkdir -p ~/.sumgrep && cp sumgrep.toml.example ~/.sumgrep/sumgrep.toml
@@ -132,6 +132,10 @@ ollama list                            # must show bge-m3 and your summarizer mo
 
 If Qdrant is down: start Docker Desktop, then `docker start qdrant`.
 If Ollama is down: open the Ollama app, or `brew services start ollama`.
+
+Qdrant has no login, so only this machine should reach it: `docker port qdrant`
+should show `127.0.0.1`, not `0.0.0.0`. Containers made with these docs before
+2026-12-21 are open to your network; SETUP §1.2 has the fix.
 
 Dashboard for eyeballing the stored data: http://localhost:6333/dashboard
 
@@ -450,7 +454,7 @@ project). Run in a terminal where the `claude` command works:
 
 ```bash
 claude mcp add --scope user sumgrep -- \
-  uv run --project ~/sumgrep python -m sumgrep.mcp_server
+  uv run --project ~/sumgrep python -P -m sumgrep.mcp_server
 ```
 
 If `claude` is not on your PATH, add this to `~/.claude.json` by hand while
@@ -461,7 +465,7 @@ Claude Code is **not** running (it rewrites that file on exit):
   "sumgrep": {
     "type": "stdio",
     "command": "uv",
-    "args": ["run", "--project", "/path/to/sumgrep", "python", "-m", "sumgrep.mcp_server"]
+    "args": ["run", "--project", "/path/to/sumgrep", "python", "-P", "-m", "sumgrep.mcp_server"]
   }
 }
 ```
@@ -501,8 +505,9 @@ be left out. `index_status` lists the repos, their remotes and the commit
 each was indexed at; code added after that commit is not in the index.
 
 **Which settings.** `$SUMGREP_CONFIG` if set, else `sumgrep.toml` in the
-sumgrep folder, else `~/.sumgrep/sumgrep.toml`. `[search]` sets the
-defaults (mode, k, floor).
+sumgrep folder, else `~/.sumgrep/sumgrep.toml`. A `sumgrep.toml` in the
+folder you are working in is ignored. `[search]` sets the defaults (mode, k,
+floor).
 
 **Steering.** The server's `instructions` (in `mcp_server.py`, sent to
 Claude Code every session, updated with the code) say how to use the
@@ -518,7 +523,7 @@ the returned file. That two-step is the design working.
 **Testing the server without Claude Code:**
 
 ```bash
-uv run --project ~/sumgrep python -m sumgrep.mcp_server
+uv run --project ~/sumgrep python -P -m sumgrep.mcp_server
 # waits on stdin (that's the MCP transport); Ctrl-C to quit. Startup errors print here.
 ```
 
@@ -676,7 +681,7 @@ opts = ClaudeAgentOptions(
     mcp_servers={"sumgrep": {
         "type": "stdio", "command": "uv",
         "args": ["run", "--project", "/path/to/sumgrep",
-                 "python", "-m", "sumgrep.mcp_server"],
+                 "python", "-P", "-m", "sumgrep.mcp_server"],
     }},
     allowed_tools=["mcp__sumgrep__search_code", "mcp__sumgrep__search_docs",
                    "mcp__sumgrep__index_status", "Read", "Grep"],

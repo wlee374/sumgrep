@@ -20,11 +20,13 @@ another repo's functions never fill the results; with one, it may be left
 out.
 
 Which config: $SUMGREP_CONFIG if set, else this project's sumgrep.toml,
-else the usual lookup (./sumgrep.toml, ~/.sumgrep/sumgrep.toml). Installed
+else ~/.sumgrep/sumgrep.toml; never the session folder's. Installed
 as a Claude Code plugin, the server runs from the plugin cache, so only
 $SUMGREP_CONFIG or ~/.sumgrep/sumgrep.toml apply.
 
-Run:   uv run --project ~/sumgrep python -m sumgrep.mcp_server
+Run:   uv run --project ~/sumgrep python -P -m sumgrep.mcp_server
+-P: the server starts in the session's folder; without it a typer.py or json.py
+there would be imported, and run, in place of the real module.
 Never print to stdout here — stdout is the MCP transport. Log to stderr.
 
 Shared: `uv run sumgrep serve` (serve() below) serves the same tools at
@@ -50,7 +52,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import Context, MCPServer
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from .config import PROJECT_ROOT
 
 # qdrant-client/httpx log every request at INFO, and mcp's HTTP transport a
 # "Terminating session" line per request; that noise would land in Claude
@@ -137,10 +139,7 @@ def _record_search(ctx: Context | None, rec: dict) -> None:
 
 def _config_path() -> Path | None:
     env = os.environ.get("SUMGREP_CONFIG")
-    if env:
-        return Path(env).expanduser()
-    local = PROJECT_ROOT / "sumgrep.toml"
-    return local if local.is_file() else None
+    return Path(env).expanduser() if env else None      # None = config.py's lookup
 
 
 @lru_cache(maxsize=1)

@@ -52,7 +52,7 @@ Install Docker Desktop from https://docs.docker.com/get-docker/ and
 
 ```bash
 docker run -d --name qdrant \
-  -p 6333:6333 -p 6334:6334 \
+  -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
   -v qdrant_storage:/qdrant/storage \
   qdrant/qdrant
 docker update --restart unless-stopped qdrant
@@ -65,6 +65,12 @@ docker` does the same.
 
 The named volume `qdrant_storage` holds your index across restarts and
 container upgrades.
+
+Keep the `127.0.0.1:`. Qdrant has no login, and without that prefix other
+machines on your network can read or delete the index. This guide left it out
+until 2026-12-21, so check a container you made earlier: `docker port qdrant`
+should show `127.0.0.1`, not `0.0.0.0`. To fix one, `docker rm -f qdrant`, then
+the commands above; the index is kept in the volume.
 
 **Check:**
 
@@ -279,10 +285,15 @@ Option B, register the clone:
 
 ```bash
 claude mcp add --scope user sumgrep -- \
-  uv run --project ~/sumgrep python -m sumgrep.mcp_server
+  uv run --project ~/sumgrep python -P -m sumgrep.mcp_server
 claude mcp list
 # sumgrep: uv run --project ... - ✔ Connected
 ```
+
+Keep the `-P`: the server starts in the folder of your session, and without
+it Python would run files there that are named like the modules sumgrep
+imports. Registered before 2026-12-21? `claude mcp remove --scope user
+sumgrep`, then the command above.
 
 Either way, every project on this machine gets it. The server returns
 paths relative to the repo root, so nothing is per-project. The agent
@@ -410,13 +421,11 @@ file path and summary.
 
 1. Follow §1.1–1.3 and §2: uv, Docker + Qdrant, Ollama + bge-m3, the
    sumgrep folder. No summarizer, no `[[repos]]` entry and no GPU: the
-   server never indexes, it only embeds the question. Two changes in
-   §1.2. Publish Qdrant on this machine only, so nobody on the network
-   can reach it (it has no login either, and anyone reaching it could
-   delete the index; on Linux, Docker's published ports bypass `ufw`).
-   And cap its log: Qdrant writes a line for every request, and Docker
-   keeps a container's log forever unless told otherwise (here: 3 files
-   of 10 MB):
+   server never indexes, it only embeds the question. The `127.0.0.1:` in
+   §1.2 matters most here (on Linux, Docker's published ports bypass
+   `ufw`). One change to that command: cap the log. Qdrant writes a line
+   for every request, and Docker keeps a container's log forever unless
+   told otherwise (here: 3 files of 10 MB):
 
    ```bash
    docker run -d --name qdrant \

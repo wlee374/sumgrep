@@ -31,11 +31,12 @@ from pathlib import Path
 import httpx
 import typer
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from .config import PROJECT_ROOT
+
 EXT = ".sumgrep"
 SNAPSHOT, CACHE = "index.snapshot", "summaries.sqlite"
 QDRANT_RUN = ["run", "-d", "--name", "qdrant", "--restart", "unless-stopped",
-              "-p", "6333:6333", "-p", "6334:6334",
+              "-p", "127.0.0.1:6333:6333", "-p", "127.0.0.1:6334:6334",   # no password: this machine only
               "-v", "qdrant_storage:/qdrant/storage", "qdrant/qdrant"]
 # Says only WHEN to use sumgrep (SETUP.md §4.2), so it never goes stale; how
 # to use it lives in the server's instructions. Connected without this,
@@ -124,14 +125,11 @@ def _config(path: Path | None):
     (which runs from Claude Code's plugin cache) reads the same file."""
     from .config import DEFAULT_PATHS, load_config
 
-    if path is None:
-        local = PROJECT_ROOT / "sumgrep.toml"
-        if not local.is_file() and not any(p.is_file() for p in DEFAULT_PATHS):
-            home = DEFAULT_PATHS[-1]
-            home.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(PROJECT_ROOT / "sumgrep.toml.example", home)
-            _say("  created the settings file ~/.sumgrep/sumgrep.toml (no edits needed)")
-        path = local if local.is_file() else None
+    if path is None and not any(p.is_file() for p in DEFAULT_PATHS):
+        home = DEFAULT_PATHS[-1]
+        home.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(PROJECT_ROOT / "sumgrep.toml.example", home)
+        _say("  created the settings file ~/.sumgrep/sumgrep.toml (no edits needed)")
     return load_config(path)
 
 
@@ -264,7 +262,7 @@ def _test_search(cfg, client, name: str) -> list[dict]:
 def _connect_claude() -> None:
     uv = shutil.which("uv") or "uv"
     add = ["mcp", "add", "--scope", "user", "sumgrep", "--",
-           uv, "run", "--project", str(PROJECT_ROOT), "python", "-m", "sumgrep.mcp_server"]
+           uv, "run", "--project", str(PROJECT_ROOT), "python", "-P", "-m", "sumgrep.mcp_server"]
     manual = "  Run this once Claude Code is installed:\n    " + _shell_line(["claude", *add])
     exe = shutil.which("claude")
     if not exe:
