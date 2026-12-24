@@ -230,7 +230,8 @@ uv run sumgrep summarize --repo $REPO --sample 10
 
 # 3. Full run. Default local model: ~9 s × functions on Apple Silicon
 #    (a 27B: ~40 s, 4k functions ≈ 2 days). Anthropic Haiku: ~20 min, ~$1-2
-#    (estimate). Ctrl-C any time; rerun resumes.
+#    (estimate). Ctrl-C any time; rerun resumes. On the Anthropic API, add
+#    --batch for half price if you can wait, usually under an hour (README §2).
 uv run sumgrep index --repo $REPO
 ```
 

@@ -189,6 +189,25 @@ class IndexStats:
     errors: list[str] = field(default_factory=list)
 
 
+def needs_summary(
+    repo_path: Path,
+    excludes: tuple[str, ...],
+    client: QdrantClient,
+    collection: str,
+    cache: SummaryCache,
+    key: str,
+    recreate: bool = False,
+) -> list[Chunk]:
+    """The functions index_repo would send to the LLM now: new or changed since
+    the last run (all of them with `recreate`) and without a cached summary."""
+    repo = repo_path.resolve().name
+    chunks, _ = chunk_repo(repo_path, excludes)
+    existing = {} if recreate else _existing(client, collection, repo)
+    return [c for c in chunks
+            if existing.get(point_id(repo, c.path, c.symbol), {}).get("code_hash") != c.code_hash
+            and cache.get(c.code_hash, key) is None]
+
+
 def index_repo(
     repo_path: Path,
     excludes: tuple[str, ...],
@@ -200,7 +219,10 @@ def index_repo(
     concurrency: int,
     log: Callable[[str], None] = lambda s: None,
     recreate: bool = False,
+    cached_only: bool = False,
 ) -> IndexStats:
+    """`cached_only`: make no LLM calls. A function without a cached summary
+    counts as failed and is left for the next run (`--batch`)."""
     st = IndexStats()
     repo_path = repo_path.resolve()
     repo = repo_path.name
@@ -270,7 +292,10 @@ def index_repo(
         log(f"summaries cached {len(hits)} · need LLM {len(misses)}")
         flush(hits, cached)
 
-        if misses:
+        if misses and cached_only:
+            st.failed = len(misses)
+            st.errors.extend(f"{c.chunk_id}: no summary from the batch" for c in misses)
+        elif misses:
             def progress(done: int, total: int) -> None:
                 if done % 25 == 0 or done == total:
                     log(f"  summarized {done}/{total}")

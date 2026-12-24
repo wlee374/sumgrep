@@ -54,6 +54,7 @@ presence_penalty = 1.5   # ollama: Qwen's own setting against repetition loops
 # Claude Code's login token). Replace `provider`, `model` and `max_tokens`
 # above with these. Haiku 5.5 thinks before it writes, and thinking counts
 # toward max_tokens, so leave it room. The ollama-only keys are ignored.
+# `sumgrep index --batch` halves the price if you can wait (README §2).
 #provider = "anthropic"
 #model = "claude-haiku-5-5"
 #max_tokens = 4000

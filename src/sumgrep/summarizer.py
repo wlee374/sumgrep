@@ -89,20 +89,26 @@ class _AnthropicLike:
         # the model reasons before writing; thinking is billed as output).
         self.effort = cfg.think if isinstance(cfg.think, str) else None
 
-    def complete(self, system: str, user: str) -> SummaryResult:
-        """One system+user turn -> text. Shared by summaries and HyDE rewrites.
-        No `temperature`: current Claude models reject sampling parameters, and
-        `[summarize]` keeps one for Ollama."""
-        kwargs = {}
+    def request(self, system: str, user: str) -> dict:
+        """One system+user turn as Messages API parameters; batch.py sends the
+        same ones. No `temperature`: current Claude models reject sampling
+        parameters, and `[summarize]` keeps one for Ollama."""
+        params = dict(model=self.model, max_tokens=self.max_tokens, system=system,
+                      messages=[{"role": "user", "content": user}])
         if self.effort:
-            kwargs["output_config"] = {"effort": self.effort}
-        r = self.client.messages.create(
-            model=self.model, max_tokens=self.max_tokens, system=system,
-            messages=[{"role": "user", "content": user}], **kwargs,
-        )
-        text = "".join(b.text for b in r.content
+            params["output_config"] = {"effort": self.effort}
+        return params
+
+    @staticmethod
+    def read(message) -> SummaryResult:
+        """The text and token counts of a Messages API reply."""
+        text = "".join(b.text for b in message.content
                        if getattr(b, "type", "") == "text").strip()
-        return SummaryResult(text, r.usage.input_tokens, r.usage.output_tokens)
+        return SummaryResult(text, message.usage.input_tokens, message.usage.output_tokens)
+
+    def complete(self, system: str, user: str) -> SummaryResult:
+        """One system+user turn -> text. Shared by summaries and HyDE rewrites."""
+        return self.read(self.client.messages.create(**self.request(system, user)))
 
     def summarize(self, chunk: Chunk) -> SummaryResult:
         return self.complete(*render_prompt(chunk, self.max_words))
@@ -204,6 +210,13 @@ class SummaryCache:
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (code_hash, model)
             )""")
+        # batches sent to the Batch API whose summaries aren't here yet (batch.py)
+        self._db.execute("""
+            CREATE TABLE IF NOT EXISTS batches (
+                id         TEXT PRIMARY KEY,
+                model      TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )""")
         self._db.commit()
 
     def get(self, code_hash: str, model: str) -> str | None:
@@ -218,6 +231,23 @@ class SummaryCache:
             self._db.execute(
                 "INSERT OR REPLACE INTO summaries (code_hash, model, summary) "
                 "VALUES (?, ?, ?)", (code_hash, model, summary))
+            self._db.commit()
+
+    def batches(self) -> list[tuple[str, str]]:
+        """(batch id, cache key its summaries belong under), oldest first."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT id, model FROM batches ORDER BY created_at, id").fetchall()
+
+    def add_batch(self, batch_id: str, model: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO batches (id, model) VALUES (?, ?)",
+                             (batch_id, model))
+            self._db.commit()
+
+    def drop_batch(self, batch_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM batches WHERE id=?", (batch_id,))
             self._db.commit()
 
 

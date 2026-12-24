@@ -203,7 +203,7 @@ code · chunks 4215 · unchanged 4214 · lines refreshed 0 · embedded 1 · dele
 | `lines refreshed` | same code, moved to different lines; line numbers updated |
 | `embedded` | new or changed functions written to the DB |
 | `deleted` | functions that no longer exist (renames count as delete + new) |
-| `LLM calls` | summaries actually generated (cache misses) |
+| `LLM calls` | summaries actually generated (cache misses); with `--batch` they are counted on the `batch` line instead |
 
 **Every repo at once.** With many repos, index all the `[[repos]]`
 entries in `sumgrep.toml`, one after another:
@@ -224,6 +224,28 @@ all repos done in 12m 05s · 4 of 5 up to date
 ```
 
 `--recreate --all` drops the collection once, then rebuilds every repo.
+
+**Half price, if you can wait** (`provider = "anthropic"` only). `--batch`
+gets the summaries through Anthropic's
+[Batch API](https://platform.claude.com/docs/en/build-with-claude/batch-processing):
+50% off, with the same model and prompt.
+
+```bash
+uv run sumgrep index --all --batch        # or --repo $REPO --batch
+```
+
+It sends the missing summaries of all the repos together, waits for the
+answers (usually under an hour, 24 hours at most), then indexes as usual.
+Use it for a first index or a new model; for a few changed functions a
+normal run is quicker.
+
+- Ctrl-C while it waits is safe. The batch keeps running at Anthropic, and
+  the same command picks it up again. So does a plain `index` once the
+  batch is done.
+- A function the batch could not summarize is reported as `failed`; the
+  next run sends it again. `--batch` never makes full-price calls.
+- Anthropic stores a batch, your code included, for up to 29 days, and
+  batches are not covered by zero data retention.
 
 Re-indexing is manual by design. There is no git hook; a local
 summarizer is too heavy to run on every commit.
@@ -364,6 +386,7 @@ uv run sumgrep summarize --repo $REPO --sample 10       # summarize 10 random fu
 uv run sumgrep summarize --repo $REPO --symbol NAME --force   # regenerate one summary
 uv run sumgrep summarize --repo $REPO                   # summarize everything missing (no DB write)
 uv run sumgrep index --repo $REPO --recreate            # drop the DB collection and rebuild (after changing the embedding model)
+uv run sumgrep index --repo $REPO --batch               # summaries at half price, usually within an hour (Anthropic only, §2)
 uv run sumgrep --help                                   # all commands
 uv run sumgrep search --help                            # flags for one command
 uv run sumgrep export [FILE]                            # index + summary cache -> one .sumgrep file (default: Desktop)
@@ -802,6 +825,10 @@ answer with a ranking. Use `eval --rerank` before trusting one.
    skips every function whose code hasn't changed, so the old summaries
    would stay in the index.
 
+With the Anthropic API, `index --repo $REPO --recreate --batch` does steps 3
+and 4 in one go at half price (§2). The old index stays searchable until the
+batch is done.
+
 Changing the prompt (`SYSTEM_PROMPT` in `src/sumgrep/summarizer.py`)
 works the same way, steps 2–4: the cache key includes a hash of the prompt.
 
@@ -818,7 +845,7 @@ Summaries are reused from cache; only the embedding step reruns (~13 min).
 | Path | What |
 |---|---|
 | `~/.sumgrep/sumgrep.toml` | settings (§6) |
-| `~/.sumgrep/summaries.sqlite` | summary cache, keyed by (code fingerprint, model, prompt hash). Survives everything; safe to back up |
+| `~/.sumgrep/summaries.sqlite` | summary cache, keyed by (code fingerprint, model, prompt hash), and the ids of batches still running (`--batch`). Survives everything; safe to back up |
 | Qdrant volume `qdrant_storage` | the vector DB. Survives container restarts |
 | `src/sumgrep/summarizer.py` | the summary prompt |
 | `src/sumgrep/search.py` | retrieval and fusion |

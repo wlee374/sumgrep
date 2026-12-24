@@ -3,7 +3,7 @@
 
 Phase 1: sumgrep chunk     --repo PATH [--exclude PAT]... [--stats] [--sample N]
 Phase 2: sumgrep summarize --repo PATH [--exclude PAT]... [--sample N | --dry-run]
-Phase 3: sumgrep index     --repo PATH | --all [--recreate] [--only code|docs];  sumgrep meta --repo PATH
+Phase 3: sumgrep index     --repo PATH | --all [--recreate] [--only code|docs] [--batch];  sumgrep meta --repo PATH
 Phase 4: sumgrep search    --repo PATH QUERY [--mode hybrid|code|summary] [--hyde] [--docs]
          sumgrep eval      --repo PATH [--queries eval/queries.yaml] [--hyde]
 """
@@ -319,6 +319,10 @@ def index(
                              help="code | docs: bring only that part up to date and "
                                   "leave the other as it is. `--only docs` makes no "
                                   "LLM calls."),
+    batch: bool = typer.Option(False, "--batch",
+                               help="Get the summaries through Anthropic's Batch API: "
+                                    "half price, but they take up to an hour as a rule, "
+                                    "24 at most. Needs provider = \"anthropic\"."),
 ) -> None:
     """Bring the Qdrant index up to date with the repo (incremental): its
     functions, and its Markdown docs if the repo has `docs = true`.
@@ -339,11 +343,18 @@ def index(
     if recreate and only:
         typer.echo("error: --recreate rebuilds everything; drop --only", err=True)
         raise typer.Exit(1)
+    if batch and only == "docs":
+        typer.echo("error: --only docs needs no summaries; drop --batch", err=True)
+        raise typer.Exit(1)
     try:
         cfg = load_config(config)
         summarizer = make_summarizer(cfg.summarize) if only != "docs" else None
     except (FileNotFoundError, ValueError) as e:
         typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    if batch and cfg.summarize.provider != "anthropic":
+        typer.echo(f"error: --batch needs provider = \"anthropic\" in [summarize]; "
+                   f"{cfg.source} has {cfg.summarize.provider!r}", err=True)
         raise typer.Exit(1)
 
     if all_repos:
@@ -359,6 +370,9 @@ def index(
     # and a timeout would stop the whole run
     client = QdrantClient(url=cfg.qdrant_url, timeout=60)
     embedder = Embedder(cfg.embed_model)
+    if summarizer and cfg.summarize.provider == "anthropic":
+        _batch_step(cfg, targets if batch else [], exclude, client, embedder,
+                    summarizer, recreate)
     if recreate:
         # once, up front: the collection holds every repo, so dropping it
         # again for each repo would delete the ones indexed before it
@@ -380,7 +394,7 @@ def index(
             continue
         try:
             _index_one(cfg, path, exclude, client, embedder, summarizer, only,
-                       skip_docs_off=all_repos)
+                       skip_docs_off=all_repos, cached_only=batch)
         except (RuntimeError, subprocess.CalledProcessError) as e:
             msg = ("git failed: is it a git repo with a commit?"
                    if isinstance(e, subprocess.CalledProcessError) else str(e))
@@ -400,11 +414,71 @@ def index(
             raise typer.Exit(1)
 
 
+def _batch_step(cfg, targets: list[Path], exclude: list[str], client, embedder,
+                summarizer, recreate: bool) -> None:
+    """`index`, before the first repo, when the summarizer is Anthropic's API.
+    With `--batch`: get every summary `targets` need through the Batch API, all
+    repos in one go, and wait until they are in the cache. Without it (no
+    targets): only pick up what an earlier, stopped `--batch` run paid for."""
+    import anthropic
+    from .batch import collect, submit
+    from .indexer import ensure_collection, needs_summary
+    from .summarizer import SummaryCache, cache_key
+
+    cache = SummaryCache(cfg.cache_dir / "summaries.sqlite")
+    t0 = time.time()
+
+    def wait() -> None:
+        polls = 0
+        while running := collect(summarizer, cache, typer.echo):
+            if polls % 10 == 0:                    # every 5 minutes
+                typer.echo(f"  waiting for {running} batch(es) · {_elapsed(t0)}")
+            polls += 1
+            time.sleep(30)
+
+    try:
+        if not targets:
+            if running := collect(summarizer, cache, typer.echo):
+                typer.echo(f"note: {running} batch(es) from an earlier --batch run are "
+                           "still running. This run summarizes their functions again, "
+                           "at full price; `index --batch` waits for them instead.")
+            return
+        wait()                                     # left over from a stopped run
+        # Qdrant and Ollama have to work before anything is paid for
+        dims = embedder.probe_dims()
+        if recreate:
+            client.collection_exists(cfg.collection)
+        else:
+            ensure_collection(client, cfg.collection, dims, embedder.model)
+        todo = []
+        for path in targets:
+            try:
+                todo += needs_summary(path, _excludes(cfg, path, exclude), client,
+                                      cfg.collection, cache,
+                                      cache_key(summarizer.model), recreate)
+            except RuntimeError:
+                pass                               # not a git repo: reported when its turn comes
+        if not todo:
+            typer.echo("batch: every summary is already there")
+            return
+        submit(todo, summarizer, cache, typer.echo)
+        typer.echo("usually done within an hour, 24 at most. Ctrl-C is safe: the batch "
+                   "keeps running and the next `index` run picks it up")
+        wait()
+    except (anthropic.AnthropicError, RuntimeError, TypeError) as e:   # TypeError: no API key
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    except KeyboardInterrupt:
+        typer.echo("\nstopped — a batch already sent keeps running; run the same "
+                   "command again to pick it up")
+        raise typer.Exit(130)
+
+
 def _index_one(cfg, repo: Path, exclude: list[str], client, embedder, summarizer,
-               only: str | None, skip_docs_off: bool) -> None:
+               only: str | None, skip_docs_off: bool, cached_only: bool = False) -> None:
     """One repo of `index`. Raises RuntimeError (or CalledProcessError from git)
     when it stops. skip_docs_off: with `--only docs`, a repo whose docs are off
-    is skipped instead of being an error (`--all`)."""
+    is skipped instead of being an error (`--all`). cached_only: see index_repo."""
     from .config import repo_cfg_for
     from .indexer import index_docs, index_repo
     from .summarizer import SummaryCache, default_concurrency
@@ -429,7 +503,7 @@ def _index_one(cfg, repo: Path, exclude: list[str], client, embedder, summarizer
             repo, ex, client, cfg.collection, embedder, summarizer,
             SummaryCache(cfg.cache_dir / "summaries.sqlite"),
             default_concurrency(cfg.summarize),
-            log=lambda s: typer.echo(s))
+            log=lambda s: typer.echo(s), cached_only=cached_only)
     if only != "code":
         ds = index_docs(repo, ex, client, cfg.collection, embedder,
                         log=lambda s: typer.echo(s), enabled=with_docs)
